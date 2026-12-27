@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pi-Fenster (Exakt & On-Demand)</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      background-color: #121212;
+      color: #f0f0f0;
+    }
+    .card {
+      background: #1e1e1e;
+      padding: 2rem;
+      border-radius: 16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      text-align: center;
+      max-width: 500px;
+      width: 90%;
+      box-sizing: border-box;
+    }
+    .info {
+      font-size: 0.95rem;
+      color: #aaa;
+      margin-bottom: 1rem;
+    }
+    .display {
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 2.1rem;
+      font-weight: bold;
+      letter-spacing: 0.15rem;
+      background: #121212;
+      padding: 1rem 0.5rem;
+      border-radius: 10px;
+      border: 1px solid #333;
+      margin-bottom: 1.5rem;
+      color: #4ade80;
+      user-select: all;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    #digit-viewport {
+      display: inline-block;
+      width: calc(10ch + 1.35rem);
+      overflow: hidden;
+      vertical-align: bottom;
+    }
+    #digits-track {
+      display: flex;
+      width: max-content;
+      transition: transform 240ms ease;
+    }
+    .digit {
+      flex: 0 0 1ch;
+      margin-right: 0.15rem;
+      letter-spacing: 0;
+      text-align: center;
+    }
+    .digit:last-child {
+      margin-right: 0;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #digits-track {
+        transition: none;
+      }
+    }
+    .controls {
+      display: flex;
+      gap: 0.6rem;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    button {
+      background: #2b2b2b;
+      color: #fff;
+      border: 1px solid #444;
+      padding: 0.75rem 1.1rem;
+      font-size: 1rem;
+      border-radius: 8px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button:hover {
+      background: #3d3d3d;
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+    .hint {
+      margin-top: 1.2rem;
+      font-size: 0.85rem;
+      color: #888;
+    }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <h2>Pi-Ausschnitt</h2>
+  <div class="info" id="pos-info">Nachkommastellen 1 bis 10</div>
+  <div class="display" id="pi-display"><span id="pi-prefix">3.</span><span id="digit-viewport"><span id="digits-track"></span></span></div>
+
+  <div class="controls">
+    <button id="btn-first" title="Zum Anfang">⏮ Anfang</button>
+    <button id="btn-prev" title="1 Stelle zurück">◀ Zurück</button>
+    <button id="btn-next" title="1 Stelle vor">Vor ▶</button>
+    <button id="btn-jump" title="10 Stellen vor">10 vor ⏭</button>
+  </div>
+
+  <div class="hint">
+    Tipp: Nutze die Buttons oder die <strong>Pfeiltasten (← / →)</strong>.
+  </div>
+</div>
+
+<script>
+  const WINDOW_SIZE = 10;
+  let startIndex = 0; // 0 = erste Nachkommastelle ('1')
+  let displayedDigits = "";
+  let updateTimer;
+  let isAnimating = false;
+
+  function modPow(base, exp, mod) {
+    let result = 1n;
+    base = base % mod;
+    while (exp > 0n) {
+      if (exp % 2n === 1n) result = (result * base) % mod;
+      exp = exp >> 1n;
+      base = (base * base) % mod;
+    }
+    return result;
+  }
+
+  function modInverse(a, m) {
+    let m0 = m, x0 = 0n, x1 = 1n;
+    if (m === 1n) return 0n;
+    while (a > 1n) {
+      let q = a / m;
+      let t = m;
+      m = a % m;
+      a = t;
+      t = x0;
+      x0 = x1 - q * x0;
+      x1 = t;
+    }
+    if (x1 < 0n) x1 += m0;
+    return x1;
+  }
+
+  function isPrime(n) {
+    if (n < 2) return false;
+    if (n % 2 === 0) return n === 2;
+    for (let i = 3; i * i <= n; i += 2) {
+      if (n % i === 0) return false;
+    }
+    return true;
+  }
+
+  // Berechnet exakt 9 Nachkommastellen von Pi ab Position n (1-basiert)
+  function getPiDigitsAt(n) {
+    const N = Math.floor((n + 20) * Math.log(10) / Math.log(2));
+    let sum = 0.0;
+
+    for (let a = 3; a <= 2 * N; a += 2) {
+      if (!isPrime(a)) continue;
+
+      const aBig = BigInt(a);
+      const vmax = Math.floor(Math.log(2 * N) / Math.log(a));
+      let av = 1n;
+      for (let i = 0; i < vmax; i++) av *= aBig;
+
+      let s = 0n;
+      let num = 1n;
+      let den = 1n;
+      let v = 0;
+      let kq = 1;
+      let kq2 = 1;
+
+      for (let k = 1; k <= N; k++) {
+        let t = k;
+        if (kq >= a) {
+          do {
+            t = Math.floor(t / a);
+            v--;
+          } while (t % a === 0);
+          kq = 0;
+        }
+        kq++;
+        num = (num * BigInt(t)) % av;
+
+        t = 2 * k - 1;
+        if (kq2 >= a) {
+          if (kq2 === a) {
+            do {
+              t = Math.floor(t / a);
+              v++;
+            } while (t % a === 0);
+          }
+          kq2 -= a;
+        }
+        kq2 += 2;
+        den = (den * BigInt(t)) % av;
+
+        if (v > 0) {
+          let t2 = (modInverse(den, av) * num) % av;
+          for (let i = v; i < vmax; i++) {
+            t2 = (t2 * aBig) % av;
+          }
+          s += t2;
+          if (s >= av) s -= av;
+        }
+      }
+
+      // Faktor 2n für Pi (statt Pi/2)
+      const pow10 = (2n * modPow(10n, BigInt(n - 1), av)) % av;
+      s = (s * pow10) % av;
+      sum = (sum + Number(s) / Number(av)) % 1.0;
+    }
+
+    return Math.floor(sum * 1e9).toString().padStart(9, '0');
+  }
+
+  function getPiSlice(start, length) {
+    let result = "";
+    let currentPos = start + 1;
+    while (result.length < length) {
+      result += getPiDigitsAt(currentPos);
+      currentPos += 9;
+    }
+    return result.slice(0, length);
+  }
+
+  function setDigits(digits) {
+    const track = document.getElementById('digits-track');
+    track.replaceChildren(...digits.split('').map((digit) => {
+      const span = document.createElement('span');
+      span.className = 'digit';
+      span.textContent = digit;
+      return span;
+    }));
+  }
+
+  function updateDisplay(direction = 0) {
+    clearTimeout(updateTimer);
+    isAnimating = true;
+    document.querySelectorAll('.controls button').forEach((button) => {
+      button.disabled = true;
+    });
+    updateTimer = setTimeout(() => {
+      const track = document.getElementById('digits-track');
+      const prefixEl = document.getElementById('pi-prefix');
+      const infoEl = document.getElementById('pos-info');
+      const digits = getPiSlice(startIndex, WINDOW_SIZE);
+      const shouldAnimate = direction !== 0 && displayedDigits && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      prefixEl.textContent = startIndex === 0 ? "3." : "…";
+      infoEl.textContent = `Nachkommastellen ${startIndex + 1} bis ${startIndex + WINDOW_SIZE}`;
+
+      if (!shouldAnimate) {
+        setDigits(digits);
+        displayedDigits = digits;
+        isAnimating = false;
+        document.querySelectorAll('.controls button').forEach((button) => {
+          button.disabled = false;
+        });
+        return;
+      }
+
+      const strip = direction > 0
+        ? displayedDigits + digits.slice(-1)
+        : digits.slice(0, 1) + displayedDigits;
+      setDigits(strip);
+      track.style.transition = 'none';
+      track.style.transform = direction > 0
+        ? 'translateX(0)'
+        : 'translateX(calc(-1ch - 0.15rem))';
+      void track.offsetWidth;
+      track.style.transition = '';
+
+      let fallbackTimer;
+      const finishAnimation = () => {
+        track.removeEventListener('transitionend', finishAnimation);
+        clearTimeout(fallbackTimer);
+        track.style.transition = 'none';
+        track.style.transform = 'translateX(0)';
+        setDigits(digits);
+        displayedDigits = digits;
+        requestAnimationFrame(() => {
+          track.style.transition = '';
+        });
+        isAnimating = false;
+        document.querySelectorAll('.controls button').forEach((button) => {
+          button.disabled = false;
+        });
+      };
+
+      track.addEventListener('transitionend', finishAnimation, { once: true });
+      requestAnimationFrame(() => {
+        track.style.transform = direction > 0
+          ? 'translateX(calc(-1ch - 0.15rem))'
+          : 'translateX(0)';
+      });
+      fallbackTimer = setTimeout(finishAnimation, 300);
+    }, 10);
+  }
+
+  document.getElementById('btn-first').addEventListener('click', () => {
+    if (isAnimating) return;
+    startIndex = 0;
+    updateDisplay();
+  });
+
+  document.getElementById('btn-prev').addEventListener('click', () => {
+    if (startIndex > 0 && !isAnimating) {
+      startIndex--;
+      updateDisplay(-1);
+    }
+  });
+
+  document.getElementById('btn-next').addEventListener('click', () => {
+    if (!isAnimating) {
+      startIndex++;
+      updateDisplay(1);
+    }
+  });
+
+  document.getElementById('btn-jump').addEventListener('click', () => {
+    if (isAnimating) return;
+    startIndex += 10;
+    updateDisplay();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (isAnimating) return;
+    if (e.key === 'ArrowLeft' && startIndex > 0) {
+      startIndex--;
+      updateDisplay(-1);
+    } else if (e.key === 'ArrowRight') {
+      startIndex++;
+      updateDisplay(1);
+    }
+  });
+
+  updateDisplay();
+</script>
+
+</body>
+</html>

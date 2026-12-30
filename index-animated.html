@@ -121,10 +121,13 @@
 
 <script>
   const WINDOW_SIZE = 10;
+  const PI_BLOCK_SIZE = 9;
+  const PI_CACHE_LIMIT = 16;
   let startIndex = 0; // 0 = erste Nachkommastelle ('1')
   let displayedDigits = "";
   let updateTimer;
   let isAnimating = false;
+  const piDigitCache = new Map();
 
   function modPow(base, exp, mod) {
     let result = 1n;
@@ -163,7 +166,7 @@
   }
 
   // Berechnet exakt 9 Nachkommastellen von Pi ab Position n (1-basiert)
-  function getPiDigitsAt(n) {
+  function calculatePiDigitsAt(n) {
     const N = Math.floor((n + 20) * Math.log(10) / Math.log(2));
     let sum = 0.0;
 
@@ -226,14 +229,28 @@
     return Math.floor(sum * 1e9).toString().padStart(9, '0');
   }
 
+  function getPiDigitAt(position) {
+    const blockStart = Math.floor((position - 1) / PI_BLOCK_SIZE) * PI_BLOCK_SIZE + 1;
+    let digits = piDigitCache.get(blockStart);
+    if (!digits) {
+      digits = calculatePiDigitsAt(blockStart);
+      piDigitCache.set(blockStart, digits);
+      if (piDigitCache.size > PI_CACHE_LIMIT) {
+        piDigitCache.delete(piDigitCache.keys().next().value);
+      }
+    } else {
+      piDigitCache.delete(blockStart);
+      piDigitCache.set(blockStart, digits);
+    }
+    return digits[position - blockStart];
+  }
+
   function getPiSlice(start, length) {
     let result = "";
-    let currentPos = start + 1;
     while (result.length < length) {
-      result += getPiDigitsAt(currentPos);
-      currentPos += 9;
+      result += getPiDigitAt(start + result.length + 1);
     }
-    return result.slice(0, length);
+    return result;
   }
 
   function setDigits(digits) {
